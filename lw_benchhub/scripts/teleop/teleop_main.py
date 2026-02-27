@@ -625,6 +625,9 @@ def main():
                 if scene_name is None:
                     scene_name = args_cli.layout
                 kwargs = {"debug_assets": args_cli.debug_assets}
+                kwargs["bddl_path"] = getattr(args_cli, "bddl_path", None)
+                kwargs["bddl_dir"] = getattr(args_cli, "bddl_dir", None)
+                kwargs["bddl_mode"] = getattr(args_cli, "bddl_mode", None)
                 if args_cli.debug_assets == "object":
                     execute_mode = ExecuteMode.TEST_OBJECT
                     kwargs["test_object_paths"] = args_cli.test_object_paths

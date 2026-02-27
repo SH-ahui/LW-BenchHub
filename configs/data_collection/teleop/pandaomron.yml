@@ -1,7 +1,12 @@
 _base_:
   - teleop_base
+device: cuda:0
 record: false
 task: OpenDishwasher
 layout: robocasakitchen-4-2
 for_rl: false
 variant: Visual
+
+# 可选：指定 BDDL 时使用 BDDL 扩展场景；删除或注释此行则加载原始 floorplan 场景
+bddl_path: ""
+#bddl_path: ./lw_benchhub/bddl/demo_pandaomron_robocasakitchen-4-2.bddl

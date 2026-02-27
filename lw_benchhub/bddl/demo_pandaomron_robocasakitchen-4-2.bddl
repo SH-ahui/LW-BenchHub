@@ -1,0 +1,32 @@
+; Simple demo BDDL for LW-BenchHub PandaOmron teleop
+; This file only uses the (:fixture-poses ...) extension that the
+; runtime bridge understands. Other sections are intentionally minimal.
+
+(define (problem demo-pandaomron-kitchen)
+  (:domain robocasa-kitchen)
+
+  (:objects
+    robot - pandaomron
+  )
+
+  (:init
+    ; scene_type: robocasakitchen
+    ; layout_id: 4
+    ; style_id: 2
+  )
+
+  (:goal
+    (and
+      ; keep goal trivial for this demo
+      (true)
+    )
+  )
+
+  (:fixture-poses
+    ; name        x       y       z       rx   ry   rz
+    ; 原始: (0.1846, -1.2931, 1.1173), 0 0 rz=90°
+    ; 下面改为: 向右+向前平移约 0.3m，且旋转为 0°（朝向改变），便于观察 BDDL 生效
+    (coffee_machine_left_group  0.50  -1.00  1.1173  0.00  0.00  0.00)
+  )
+)
+

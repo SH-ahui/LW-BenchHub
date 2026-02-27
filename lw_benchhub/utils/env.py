@@ -245,6 +245,11 @@ def parse_env_cfg(
     context.num_envs = num_envs
     context.use_fabric = use_fabric
     context.replay_cfgs = replay_cfgs
+    # BDDL-based scene variant controls (optional).
+    # These can come either from CLI or from YAML task configs.
+    context.bddl_path = kwargs.get("bddl_path", None)
+    context.bddl_dir = kwargs.get("bddl_dir", None)
+    context.bddl_mode = kwargs.get("bddl_mode", None) or "first"
     if replay_cfgs:
         if "ep_meta" in replay_cfgs:
             context.ep_meta = replay_cfgs["ep_meta"]

@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import math
 import os
 from copy import deepcopy
 
@@ -24,11 +25,15 @@ from isaaclab_arena.environments.isaaclab_arena_manager_based_env import IsaacLa
 from isaaclab_arena.scene.scene import Scene
 
 from lw_benchhub.core.context import get_context
+from lw_benchhub.core.bridges.bddl_fixture_bridge import BDDLFixtureBridge
+from lw_benchhub.core.bridges.fixture_pose_bridge import FixturePoseBridge
 from lw_benchhub.core.models.scenes.scene_parser import parse_fixtures, get_fixture_cfgs
 from lw_benchhub.core.scenes.kitchen.kitchen_arena import KitchenArena
 from lw_benchhub.utils.env import ExecuteMode
 from lw_benchhub.utils.isaaclab_utils import NoDeepcopyMixin
+from lw_benchhub.utils.math_utils.transform_utils import numpy_impl as T
 from lw_benchhub.utils.usd_utils import OpenUsd as usd
+from termcolor import colored
 
 
 '''
@@ -101,6 +106,7 @@ class LwScene(Scene, NoDeepcopyMixin):
         self.fixture_cfgs = get_fixture_cfgs(self)
         self.floorplan_version = self.lw_benchhub_arena.version_id
         self.fxtr_placements = usd.get_fixture_placements(self.lw_benchhub_arena.stage.GetPseudoRoot(), self.fixture_cfgs)
+        self._log_fixture_placements()
 
         if self.lw_benchhub_arena.layout_id in orchestrator.task.exclude_layouts:
             raise ValueError(f"Layout {self.lw_benchhub_arena.layout_id} is excluded in task {self.task_name}")
@@ -115,6 +121,46 @@ class LwScene(Scene, NoDeepcopyMixin):
         self.assets = {}
         self.add_asset(background)
 
+    def _log_fixture_placements(self):
+        """Log current fixture names and poses for debugging / BDDL authoring (blue).
+
+        Logs both pos/quat (scene format) and BDDL line (name x y z rx ry rz).
+        BDDL uses XYZ Euler angles in degrees; scene stores rotation as quat (xyzw).
+        """
+        if not getattr(self, "fixture_cfgs", None):
+            return
+
+        header = (
+            f"[LwScene] Fixture placements for scene "
+            f"{self.scene_type}-{self.layout_id}-{self.style_id} "
+            f"(floorplan_version={self.floorplan_version})"
+        )
+        print(colored(header, "blue"), flush=True)
+        print(
+            colored("  (pos/quat = scene format; BDDL line = copy into (:fixture-poses ...))", "blue"),
+            flush=True,
+        )
+
+        for cfg in self.fixture_cfgs:
+            name = cfg.get("name")
+            placement = self.fxtr_placements.get(name) if hasattr(self, "fxtr_placements") else None
+            if not placement:
+                print(colored(f"  - {name}: <no placement found>", "blue"), flush=True)
+                continue
+
+            pos, quat, _usd_obj = placement
+            pos = (float(pos[0]), float(pos[1]), float(pos[2]))
+            quat = np.asarray(quat, dtype=np.float64)
+            try:
+                euler_rad = T.mat2euler(T.quat2mat(quat), axes="sxyz")
+                rx, ry, rz = (math.degrees(euler_rad[0]), math.degrees(euler_rad[1]), math.degrees(euler_rad[2]))
+            except Exception:
+                rx = ry = rz = 0.0
+
+            print(colored(f"  - {name}: pos={pos}, quat={quat}", "blue"), flush=True)
+            bddl_line = f"    ({name}  {pos[0]:.4f}  {pos[1]:.4f}  {pos[2]:.4f}  {rx:.2f}  {ry:.2f}  {rz:.2f})"
+            print(colored(bddl_line, "blue"), flush=True)
+
     def _setup_kitchen_arena(self, orchestrator):
         self.lw_benchhub_arena = KitchenArena(
             layout_id=self.layout_id,
@@ -126,6 +172,57 @@ class LwScene(Scene, NoDeepcopyMixin):
             scene_type=self.scene_type,
             local_scene_path=self.local_scene_path,
         )
+        # Optional BDDL-driven fixture pose override:
+        # Only touches the USD stage before fixtures are parsed; all downstream
+        # object loading and simulation code paths stay unchanged.
+        bddl_path = getattr(self.context, "bddl_path", None)
+        bddl_dir = getattr(self.context, "bddl_dir", None)
+        bddl_mode = getattr(self.context, "bddl_mode", "first")
+
+        print(colored(f"[BDDL debug] bddl_path={bddl_path!r}, bddl_dir={bddl_dir!r}, bddl_mode={bddl_mode!r}, cwd={os.getcwd()!r}", "red"), flush=True)
+
+        scene_meta = {
+            "scene_type": self.scene_type,
+            "layout_id": self.layout_id,
+            "style_id": self.style_id,
+            "floorplan_version": self.floorplan_version,
+        }
+
+        bddl_text = BDDLFixtureBridge.select_and_load_bddl(
+            scene_meta=scene_meta,
+            bddl_path=bddl_path,
+            bddl_dir=bddl_dir,
+            bddl_mode=bddl_mode,
+        )
+
+        if bddl_text:
+            print(colored("[BDDL debug] BDDL file loaded, parsing...", "red"), flush=True)
+            bddl_spec = BDDLFixtureBridge.parse_bddl(bddl_text)
+            fx_specs = BDDLFixtureBridge.bddl_to_fixture_poses(
+                bddl_spec,
+                stage=self.lw_benchhub_arena.stage,
+            )
+            names = [s.name for s in fx_specs]
+            print(colored(f"[BDDL debug] Parsed {len(fx_specs)} fixture pose(s): {names}", "red"), flush=True)
+            if fx_specs:
+                FixturePoseBridge.apply_fixture_poses_to_stage(
+                    self.lw_benchhub_arena.stage,
+                    fx_specs,
+                )
+                # BDDL incremental: write only a small overlay + tiny composition (no full USD copy).
+                # Composition = sublayers [original_usd, bddl_overlay]; simulator loads composition path.
+                orig_path = self.lw_benchhub_arena.usd_path
+                composition_path = FixturePoseBridge.create_bddl_overlay_and_composition(
+                    self.lw_benchhub_arena.stage,
+                    fx_specs,
+                    orig_path,
+                )
+                self.lw_benchhub_arena.usd_path = composition_path
+                self.lw_benchhub_arena.stage = usd.get_stage(composition_path)
+                print(colored(f"[BDDL debug] Created overlay+composition at {composition_path!r} (original unchanged).", "red"), flush=True)
+        else:
+            print(colored("[BDDL debug] No BDDL text loaded (bddl_path not found or bddl_dir empty)", "red"), flush=True)
+
         self.scene_usd_path = self.lw_benchhub_arena.usd_path
         self.fixtures = parse_fixtures(self.lw_benchhub_arena.stage, self.context.num_envs, self.context.seed, self.context.device)
 
@@ -144,6 +241,13 @@ class LwScene(Scene, NoDeepcopyMixin):
         }
         # export actual init pose if available in this episode, otherwise omit
         ep_meta["floorplan_version"] = self.floorplan_version
+        print(
+            colored(
+                f"[BDDL debug] get_ep_meta: usd_path={ep_meta['usd_path']!r}, floorplan_version={ep_meta['floorplan_version']!r}",
+                "red",
+            ),
+            flush=True,
+        )
         return ep_meta
 
     def modify_env_cfg(self, env_cfg: IsaacLabArenaManagerBasedRLEnvCfg):
